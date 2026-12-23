@@ -99,6 +99,16 @@ RSpec.describe "Real-world mail" do
       expect(message.diagnostics).to include("multipart nested too deeply")
     end
 
+    it "joins flowed lines, but not across quotes or before a signature" do
+      body = "One \r\nparagraph.\r\n\r\n>> Quoted \r\n>> twice \r\n> once\r\n> \r\n From here \r\n-- \r\nAda \r\n"
+      text = ->(type) { Ukdah::Message.parse("Content-Type: text/plain; #{type}\r\n\r\n#{body}").text }
+
+      expect(text.("format=Flowed")).to eq("One paragraph.\n\n>> Quoted twice\n> once\n>\nFrom here\n-- \nAda")
+      expect(text.("format=flowed; delsp=yes")).to start_with("Oneparagraph.\n\n>> Quotedtwice\n")
+      expect(text.("format=fixed")).to eq(body)
+      expect(Ukdah::Message.parse("Content-Type: text/html\r\n\r\n<p>").text).to be_nil
+    end
+
     it "opens a forwarded message" do
       part = multipart("--b\r\nContent-Type: message/rfc822\r\n\r\nSubject: inner\r\n\r\nhi\r\n--b--").parts.first
       expect(part.message.subject).to eq("inner")

@@ -30,6 +30,7 @@ structure without connecting to IMAP, POP, or SMTP. The name comes from
 - Multipart MIME trees with base64 and quoted-printable transfer decoding
 - Attachment and inline-part discovery, including `cid:` identifiers
 - Tolerant parsing with diagnostics for damaged messages
+- Plain-text bodies with `format=flowed` paragraphs joined
 - mbox splitting, Message-ID threading, and quote segmentation
 - Injectable charset decoder; no runtime dependencies
 
@@ -56,9 +57,13 @@ raw = "From: Ada <ada@example.com>\r\n" \
 message = Ukdah::Message.parse(raw)
 puts message.from.first.email           # => ada@example.com
 puts message.subject                    # => Hello
-puts message.decoded(message.text_part) # => A short note.
+puts message.text                       # => A short note.
 puts message.diagnostics
 ```
+
+`message.text` is the plain-text body for display, or nil. It joins the lines that
+senders such as Apple Mail and Thunderbird wrap with `format=flowed`.
+`message.decoded(part)` decodes any other text part, and keeps its line breaks.
 
 `message.attachments` returns MIME parts with decoded transfer bodies.
 Treat their filenames as untrusted input; choose a safe destination name

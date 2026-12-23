@@ -112,6 +112,15 @@ module Ukdah
       Ukdah.decode_bytes(bytes, charset)
     end
 
+    # The plain-text body for display, with the lines of a format=flowed part joined.
+    def text(decoder: nil)
+      part = text_part or return
+      value = decoded(part, decoder: decoder)
+      return value unless part.parameters["format"].to_s.casecmp?("flowed")
+
+      Flowed.unwrap(value, delsp: part.parameters["delsp"].to_s.casecmp?("yes"))
+    end
+
     def leaves
       parts.flat_map { |part| part.each_leaf.to_a }
     end

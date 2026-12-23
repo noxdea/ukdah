@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `Message#text`, the plain-text body with `format=flowed` lines joined.
 - Add `Part#message`, which parses a forwarded `message/rfc822` part.
 - Recover the parts of a multipart message whose boundary parameter is missing or wrong.
 - Decode raw UTF-8 headers, language tags, characters split across encoded words, and encoded file names.

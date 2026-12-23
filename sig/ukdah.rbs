@@ -4,6 +4,7 @@ module Ukdah
 
   class Message
     def self.parse: (String bytes) -> Message
+    def text: (?decoder: untyped) -> String?
   end
 
   class Part < Struct[untyped]
