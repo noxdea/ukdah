@@ -121,4 +121,24 @@ RSpec.describe "Real-world mail" do
       expect(messages.first.parts.first.body).to eq("x\n\n")
     end
   end
+
+  describe Ukdah::Thread_ do
+    def message(id, references = nil)
+      parse("#{"Message-ID: <#{id}>\n" if id}#{"References: #{references}\n" if references}\nx")
+    end
+
+    it "keeps messages without an ID and messages that refer to each other" do
+      messages = [message(nil), message("a", "<b>"), message("b", "<a>")]
+      found = []
+      walk = ->(node) { found << node.message; node.children.each(&walk) }
+      described_class.build(messages).each(&walk)
+      expect(found.compact).to match_array(messages)
+    end
+
+    it "links the whole reference chain" do
+      roots = described_class.build([message("c", "<a> <b>"), message("d", "<a> <e>")])
+      expect(roots.length).to eq(1)
+      expect(roots.first.children.length).to eq(2)
+    end
+  end
 end
