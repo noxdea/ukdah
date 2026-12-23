@@ -105,4 +105,20 @@ RSpec.describe "Real-world mail" do
       expect(parse("Subject: x\n\ny").parts.first.message).to be_nil
     end
   end
+
+  describe Ukdah::Mbox do
+    let(:envelope) { "From a@example.test Mon Jan  1 00:00:00 2024\n" }
+
+    it "unescapes From lines" do
+      message = described_class.each("#{envelope}Subject: a\n\n>From me\n>>From you\n").first
+      expect(message.parts.first.body).to eq("From me\n>From you\n")
+    end
+
+    it "ignores a stale Content-Length" do
+      data = "#{envelope}Subject: a\nContent-Length: 12\n\nx\n\n#{envelope}Subject: b\n\ny\n"
+      messages = described_class.each(data).to_a
+      expect(messages.map(&:subject)).to eq(%w[a b])
+      expect(messages.first.parts.first.body).to eq("x\n\n")
+    end
+  end
 end
