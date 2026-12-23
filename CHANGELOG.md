@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-24
 
 - Add `Message#text`, the plain-text body with `format=flowed` lines joined.
 - Add `Part#message`, which parses a forwarded `message/rfc822` part.
