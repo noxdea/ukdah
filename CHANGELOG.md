@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Add `Part#message`, which parses a forwarded `message/rfc822` part.
+- Recover the parts of a multipart message whose boundary parameter is missing or wrong.
+- Decode raw UTF-8 headers, language tags, characters split across encoded words, and encoded file names.
+- Treat charset labels as mail clients do, and never raise for one that Ruby cannot convert.
+- Split addresses before decoding their names, and read names from trailing comments.
+- Keep parts without headers, line endings in binary parts, and RFC 2231 names that also have a plain fallback.
+- `text_part` and `html_part` no longer return a part marked as an attachment.
+- `date` returns nil for a value without a year instead of filling in the current date.
+- Unescape `>From ` lines in mbox files, and ignore a Content-Length that does not end at a message.
+- Keep messages without a Message-ID, and reference cycles, when building threads.
+- Limit multipart nesting to 64 levels.
+- Decode base64 bodies and split mbox files in linear time.
+
 ## 0.1.0 — 2026-09-21
 
 - Initial release.

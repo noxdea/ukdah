@@ -64,6 +64,9 @@ puts message.diagnostics
 Treat their filenames as untrusted input; choose a safe destination name
 before writing one to disk.
 
+`part.message` opens a forwarded `message/rfc822` part from `message.leaves` as
+another `Ukdah::Message`, and returns nil for other parts.
+
 ## Mailboxes and threads
 
 ```ruby
@@ -84,7 +87,9 @@ text = message.decoded(message.text_part, decoder: ->(bytes, charset) {
 })
 ```
 
-Without a custom decoder, Ukdah uses Ruby's `Encoding` support.
+Without a custom decoder, Ukdah uses Ruby's `Encoding` support. It reads a missing
+or unknown charset as UTF-8, and legacy labels as mail clients do; for example,
+`iso-8859-1` means Windows-1252.
 
 ## Scope and safety
 
