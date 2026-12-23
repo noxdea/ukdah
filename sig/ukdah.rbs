@@ -1,4 +1,12 @@
 module Ukdah
   VERSION: String
   # See the writing guide of rbs: https://github.com/ruby/rbs#guides
+
+  class Message
+    def self.parse: (String bytes) -> Message
+  end
+
+  class Part < Struct[untyped]
+    def message: () -> Message?
+  end
 end

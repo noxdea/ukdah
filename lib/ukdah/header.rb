@@ -3,7 +3,7 @@
 module Ukdah
   module Header
     ENCODED_WORD = /=\?([^?\s]+)\?([bBqQ])\?([^?]*)\?=/
-    BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    ENCODED_RUN = /#{ENCODED_WORD}(?:\s*#{ENCODED_WORD})*/
 
     module_function
 
@@ -28,53 +28,29 @@ module Ukdah
     end
 
     def decode(value)
-      original = value.to_s
-      return original unless original.include?("=?")
+      text = Ukdah.decode_bytes(value)
+      return text unless text.include?("=?")
 
-      text = value.to_s.dup.force_encoding(Encoding::BINARY)
-      loop do
-        changed = text.gsub(/(=\?[^?\s]+\?[bBqQ]\?[^?]*\?=)[ \t\r\n]+(?==\?)/, "\\1")
-        break if changed == text
-
-        text = changed
-      end
-      text.gsub(ENCODED_WORD) do
-        decode_word(Regexp.last_match(1), Regexp.last_match(2), Regexp.last_match(3))
-      end
-    rescue StandardError
-      value.to_s
+      text.gsub(ENCODED_RUN) { |run| decode_run(run) }
     end
 
-    def decode_word(charset, mode, payload)
-      bytes = if mode.casecmp("b").zero?
-                decode_base64(payload)
-              else
-                payload.tr("_", " ").gsub(/=([0-9A-Fa-f]{2})/) { Regexp.last_match(1).to_i(16).chr }
-              end
-      Ukdah.decode_bytes(bytes, charset)
-    rescue StandardError
-      payload
+    # Joins the bytes of adjacent encoded words before decoding them, because senders
+    # split multibyte characters across words.
+    def decode_run(run)
+      words = run.scan(ENCODED_WORD).map { |charset, mode, payload| [charset.sub(/\*.*/, "").downcase, decode_payload(mode, payload)] }
+      words.chunk_while { |left, right| left[0] == right[0] }
+        .map { |group| Ukdah.decode_bytes(group.map(&:last).join, group[0][0]) }.join
     end
 
+    def decode_payload(mode, payload)
+      return decode_base64(payload) if mode.casecmp("b").zero?
+
+      payload.b.tr("_", " ").gsub(/=([0-9A-Fa-f]{2})/) { Regexp.last_match(1).hex.chr }
+    end
+
+    # Padding ends a chunk rather than the data, since some senders join encoded chunks.
     def decode_base64(payload)
-      buffer = 0
-      bits = 0
-      output = []
-      payload.to_s.each_byte do |byte|
-        char = byte.chr
-        next if char == "=" || char.match?(/[ \t\r\n]/)
-
-        value = BASE64_ALPHABET.index(char)
-        next if value.nil?
-
-        buffer = (buffer << 6) | value
-        bits += 6
-        while bits >= 8
-          bits -= 8
-          output << ((buffer >> bits) & 0xff)
-        end
-      end
-      output.pack("C*")
+      payload.to_s.b.split(/=+/).map { |chunk| chunk.unpack1("m") }.join.b
     end
 
     def split_parameters(value)
@@ -119,7 +95,9 @@ module Ukdah
 
     def parse_parameterized(value, diagnostics = nil)
       pieces = split_parameters(value)
-      main = pieces.shift.to_s.strip.downcase
+      main, missing_semicolon = pieces.shift.to_s.strip.split(/[\s(]+/, 2)
+      pieces.unshift(missing_semicolon) if missing_semicolon&.match?(/\A[\w-]+=/)
+      main = main.to_s.downcase
       raw = {}
       pieces.each do |piece|
         name, parameter = piece.split("=", 2)
@@ -134,12 +112,13 @@ module Ukdah
 
     def decode_parameters(raw, diagnostics = nil)
       parameters = {}
+      extended = {}
       grouped = Hash.new { |hash, key| hash[key] = [] }
       raw.each do |name, value|
         if (match = name.match(/\A(.+)\*(\d+)(\*)?\z/))
           grouped[match[1]] << [match[2].to_i, !match[3].nil?, value]
         elsif name.end_with?("*")
-          parameters[name[0...-1]] = decode_extended(value, diagnostics)
+          extended[name[0...-1]] = decode_extended(value, diagnostics)
         else
           parameters[name] = value
         end
@@ -148,23 +127,23 @@ module Ukdah
         segments.sort_by!(&:first)
         expected = 0
         charset = nil
-        encoded = +""
+        encoded = "".b
         segments.each do |index, is_encoded, value|
           if index != expected
             diagnostics << "missing RFC 2231 parameter segment: #{name}*#{expected}" if diagnostics
             expected = index
           end
           expected += 1
-          segment = value
+          segment = value.b
           if index.zero? && is_encoded && segment =~ /\A([^']*)'[^']*'(.*)\z/m
             charset = Regexp.last_match(1)
             segment = Regexp.last_match(2)
           end
           encoded << (is_encoded ? percent_decode(segment) : segment)
         end
-        parameters[name] = Ukdah.decode_bytes(encoded, charset)
+        extended[name] = Ukdah.decode_bytes(encoded, charset)
       end
-      parameters
+      parameters.merge(extended)
     end
 
     def decode_extended(value, diagnostics = nil)
@@ -173,12 +152,12 @@ module Ukdah
         Ukdah.decode_bytes(percent_decode(Regexp.last_match(2)), Regexp.last_match(1))
       else
         diagnostics << "malformed RFC 2231 parameter" if diagnostics
-        percent_decode(text)
+        Ukdah.decode_bytes(percent_decode(text))
       end
     end
 
     def percent_decode(value)
-      value.to_s.gsub(/%([0-9A-Fa-f]{2})/) { Regexp.last_match(1).to_i(16).chr }
+      value.to_s.b.gsub(/%([0-9A-Fa-f]{2})/) { Regexp.last_match(1).hex.chr }
     end
 
     def message_ids(value)

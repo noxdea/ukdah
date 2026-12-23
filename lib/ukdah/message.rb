@@ -51,7 +51,8 @@ module Ukdah
 
     def date
       value = header("date")
-      return nil if value.nil? || value.empty?
+      # Time.parse fills in the current date for a bare weekday or time.
+      return nil unless value && Date._parse(value).key?(:year)
 
       Time.rfc2822(value)
     rescue ArgumentError
@@ -118,11 +119,11 @@ module Ukdah
     private
 
     def addresses(name)
-      headers_all(name).flat_map { |value| Address.parse_list(value) }
+      Array(@headers[name]).flat_map { |value| Address.parse_list(Ukdah.decode_bytes(value)) }
     end
 
     def find_part
-      leaves.find { |part| yield part }
+      leaves.find { |part| part.disposition != "attachment" && yield(part) }
     end
 
     def normalize_content_id(value)
@@ -130,14 +131,17 @@ module Ukdah
     end
 
     class Parser
+      MAX_DEPTH = 64
+      FIELD_NAME = /[!-9;-~]+[ \t]*:/
+
       def initialize(bytes)
         @raw = bytes.to_s.dup.force_encoding(Encoding::BINARY)
         @diagnostics = []
       end
 
       def parse
-        headers, body = entity(@raw)
-        root = part_from(headers, body)
+        headers, body = entity(@raw.sub(/\A(?:\r?\n)+(?=#{FIELD_NAME})/, ""))
+        root = part_from(headers, body, 0)
         parts = root.multipart? ? root.parts : [root]
         Message.new(headers: headers, parts: parts, raw: @raw, diagnostics: @diagnostics)
       rescue StandardError => error
@@ -148,23 +152,28 @@ module Ukdah
       private
 
       def entity(bytes)
-        match = bytes.match(/\r?\n\r?\n/)
+        match = bytes.match(/(?:\A|\r?\n)\r?\n/)
         return [Header.parse(bytes, @diagnostics), ""] unless match
 
         [Header.parse(bytes.byteslice(0, match.begin(0)), @diagnostics), bytes.byteslice(match.end(0)..-1).to_s]
       end
 
-      def part_from(headers, body)
+      def child_entity(bytes)
+        bytes.match?(/\A(?:\r?\n|#{FIELD_NAME})/) ? entity(bytes) : [{}, bytes]
+      end
+
+      def part_from(headers, body, depth)
         type, parameters = Header.content_type(first(headers, "content-type"), @diagnostics)
-        type = "text/plain" if type.nil? || type.empty?
+        type = "text/plain" unless type.include?("/")
         disposition, disposition_parameters = Header.disposition(first(headers, "content-disposition"), @diagnostics)
         disposition = nil if disposition.nil? || disposition.empty?
         filename = disposition_parameters["filename"] || parameters["name"]
+        filename &&= Header.decode(filename)
         content_id = Header.decode(first(headers, "content-id").to_s).strip
-        encoding = first(headers, "content-transfer-encoding").to_s.downcase
+        encoding = first(headers, "content-transfer-encoding")[/[\w-]+/].to_s.downcase
 
         if type.start_with?("multipart/")
-          children = multipart_children(body, parameters["boundary"])
+          children = multipart_children(body, parameters["boundary"], depth)
           return Part.new(content_type: type, parameters: parameters, disposition: disposition,
                           filename: filename, content_id: content_id, encoding: encoding,
                           body: children.empty? ? transfer_decode(body, encoding) : nil, parts: children)
@@ -175,40 +184,51 @@ module Ukdah
                  body: transfer_decode(body, encoding), parts: [])
       end
 
-      def multipart_children(body, boundary)
-        unless boundary && !boundary.empty?
-          @diagnostics << "multipart has no boundary"
+      def multipart_children(body, boundary, depth)
+        if depth >= MAX_DEPTH
+          @diagnostics << "multipart nested too deeply"
           return []
         end
 
-        marker = "--#{boundary}"
-        children = []
-        current = nil
-        closed = false
-        body.to_s.split(/\r?\n/, -1).each do |line|
-          if line =~ /\A#{Regexp.escape(marker)}(--)?[ \t]*\z/
-            if current
-              child = current.join("\n")
-              children << part_from(*entity(child)) unless child.strip.empty?
-            end
-            if Regexp.last_match(1)
-              current = nil
-              closed = true
-            else
-              current = []
-            end
-          elsif current
-            current << line
-          end
+        sections = split_sections(body, boundary) unless boundary.to_s.empty?
+        unless sections
+          @diagnostics << (boundary.to_s.empty? ? "multipart has no boundary" : "multipart boundary not found")
+          return [] unless (guess = guess_boundary(body))
+
+          @diagnostics << "multipart boundary guessed"
+          sections = split_sections(body, guess)
         end
-        if current && !current.empty?
-          child = current.join("\n")
-          children << part_from(*entity(child)) unless child.strip.empty?
+        sections.reject { |section| section.strip.empty? }.map { |section| part_from(*child_entity(section), depth + 1) }
+      end
+
+      # Slices the body instead of splitting it into lines, so binary parts keep their bytes.
+      def split_sections(body, boundary)
+        delimiter = Regexp.new("(?:\\A|\\r?\\n)--#{Regexp.escape(boundary.b)}(--)?[ \\t]*(\\r?\\n|\\z)".b, Regexp::NOENCODING)
+        sections = []
+        start = nil
+        position = 0
+        found = false
+        while (match = delimiter.match(body, position))
+          found = true
+          sections << body.byteslice(start, match.begin(0) - start) if start && match.begin(0) > start
+          start = match[1] ? nil : match.end(0)
+          # The line break may also introduce the next delimiter.
+          position = match.begin(2)
+          break if position >= body.bytesize
+        end
+        return unless found
+
+        if start
+          sections << body.byteslice(start..).to_s
           @diagnostics << "multipart boundary terminator missing"
-        elsif !closed
-          @diagnostics << "multipart boundary not found"
         end
-        children
+        sections
+      end
+
+      # Finds a first delimiter line that occurs again, for a missing or wrong boundary.
+      def guess_boundary(body)
+        match = body.match(/^--(\S[^\r\n]{0,199}?)[ \t]*\r?$/) or return
+        match[1] if match.post_match.match?(Regexp.new("^--#{Regexp.escape(match[1])}(?:--)?[ \\t]*\\r?$".b, Regexp::NOENCODING))
       end
 
       def transfer_decode(body, encoding)
@@ -217,7 +237,7 @@ module Ukdah
         when "base64"
           Header.decode_base64(value)
         when "quoted-printable"
-          value.gsub(/=\r?\n/, "").gsub(/=([0-9A-Fa-f]{2})/) { Regexp.last_match(1).to_i(16).chr }
+          value.gsub(/=(?:([0-9A-Fa-f]{2})|[ \t]*(?:\r?\n|\z))/) { Regexp.last_match(1)&.hex&.chr }
         else
           value
         end

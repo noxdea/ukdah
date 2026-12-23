@@ -1,0 +1,108 @@
+# frozen_string_literal: true
+
+RSpec.describe "Real-world mail" do
+  def parse(raw)
+    Ukdah::Message.parse(raw)
+  end
+
+  def multipart(body, type: "multipart/mixed; boundary=b")
+    parse("Content-Type: #{type}\r\n\r\n#{body}")
+  end
+
+  def filename(parameter)
+    multipart("--b\r\nContent-Type: application/x\r\nContent-Disposition: attachment; #{parameter}\r\n\r\nx\r\n--b--")
+      .attachments.first.filename
+  end
+
+  describe "headers" do
+    it "joins a character split across encoded words" do
+      expect(parse("Subject: =?UTF-8?B?5pel5g==?= =?UTF-8?B?nKw=?=\n\n").subject).to eq("日本")
+    end
+
+    it "reads raw UTF-8 beside encoded words" do
+      expect(parse("Subject: 日本 =?UTF-8?Q?=E3=81=82?=\n\n").subject).to eq("日本 あ")
+    end
+
+    it "accepts a language tag and an unknown charset" do
+      expect(parse("Subject: =?iso-8859-1*en?Q?na=EFve?=\n\n").subject).to eq("naïve")
+      expect(parse("Subject: =?nope?Q?x?=\n\n").subject.encoding).to eq(Encoding::UTF_8)
+    end
+
+    it "splits addresses before decoding their names" do
+      from = parse("From: =?UTF-8?Q?Doe=2C_John?= <j@example.test>, k@example.test (Kay)\n\n").from
+      expect(from.map { |address| [address.name, address.email] })
+        .to eq([["Doe, John", "j@example.test"], ["Kay", "k@example.test"]])
+    end
+
+    it "does not invent a date" do
+      expect(parse("Date: 10:00\n\n").date).to be_nil
+      expect(parse("Date: Tue, 2 Jan 2024 12:00:00 +0900 (JST)\n\n").date).to eq(Time.utc(2024, 1, 2, 3))
+    end
+  end
+
+  describe "charsets" do
+    it "decodes as mail clients do" do
+      { nil => ["日本", "日本"], "utf-7" => ["x", "x"], "internal" => ["x", "x"],
+        "iso-8859-1" => ["\x93q\x94", "“q”"], "iso-2022-jp" => ["\e$B-!\e(B", "①"] }.each do |charset, (bytes, text)|
+        message = parse("Content-Type: text/plain#{"; charset=#{charset}" if charset}\n\n".b + bytes.b)
+        expect(message.decoded(message.text_part)).to eq(text), charset.inspect
+      end
+    end
+  end
+
+  describe "parameters" do
+    it "decodes the file name forms that senders use" do
+      expect(filename('filename="=?UTF-8?B?5pel5pys?=.txt"')).to eq("日本.txt")
+      expect(filename('filename="日本.txt"')).to eq("日本.txt")
+      expect(filename("filename*=UTF-8''%E6%97%A5; filename=x")).to eq("日")
+    end
+
+    it "reads a charset after a missing semicolon" do
+      message = parse("Content-Type: text/plain charset=iso-8859-1\n\n\xE9".b)
+      expect(message.decoded(message.text_part)).to eq("é")
+    end
+  end
+
+  describe "bodies" do
+    it "keeps a part that has no headers" do
+      message = multipart("--b\r\n\r\nfirst\r\n--b--")
+      expect(message.text_part.body).to eq("first")
+      expect(message.diagnostics).to be_empty
+    end
+
+    it "keeps line endings in binary parts" do
+      expect(multipart("--b\r\nContent-Type: application/x\r\n\r\na\r\nb\n\r\n--b--").parts.first.body).to eq("a\r\nb\n")
+    end
+
+    it "does not use a text attachment as the message text" do
+      message = multipart("--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment\r\n\r\nfile\r\n" \
+                          "--b\r\nContent-Type: text/plain\r\n\r\ntext\r\n--b--")
+      expect(message.text_part.body).to eq("text")
+    end
+
+    it "recovers parts from a missing or wrong boundary" do
+      ["multipart/mixed", "multipart/mixed; boundary=other"].each do |type|
+        message = multipart("--b\r\n\r\nx\r\n--b--", type: type)
+        expect(message.text_part.body).to eq("x")
+        expect(message.diagnostics).to include("multipart boundary guessed")
+      end
+    end
+
+    it "decodes quoted-printable soft breaks and joined base64 chunks" do
+      message = parse("Content-Transfer-Encoding: quoted-printable\n\na= \nb=\r\nc=3D=ZZ")
+      expect(message.parts.first.body).to eq("abc==ZZ")
+      expect(Ukdah::Header.decode_base64("YQ==\nYWJj")).to eq("aabc")
+    end
+
+    it "bounds multipart nesting" do
+      message = parse((1..500).map { |i| "Content-Type: multipart/mixed; boundary=b#{i}\n\n--b#{i}\n" }.join)
+      expect(message.diagnostics).to include("multipart nested too deeply")
+    end
+
+    it "opens a forwarded message" do
+      part = multipart("--b\r\nContent-Type: message/rfc822\r\n\r\nSubject: inner\r\n\r\nhi\r\n--b--").parts.first
+      expect(part.message.subject).to eq("inner")
+      expect(parse("Subject: x\n\ny").parts.first.message).to be_nil
+    end
+  end
+end

@@ -25,14 +25,16 @@ module Ukdah
       private
 
       def parse_one(token, group)
-        value = remove_comments(token.to_s).strip
+        token = Header.decode(token) unless token.include?("<")
+        value = remove_comments(token).strip
         return nil if value.empty?
 
         if value =~ /\A(.*?)\s*<\s*([^<>]+?)\s*>\s*\z/m
           name = clean_name(Regexp.last_match(1))
           email = Regexp.last_match(2).strip
         else
-          name = nil
+          # RFC 822 mailers wrote the name as a trailing comment.
+          name = token[/\(([^()]+)\)\s*\z/, 1]&.strip
           email = value.gsub(/[<>]/, "").strip
         end
         return nil if email.empty?

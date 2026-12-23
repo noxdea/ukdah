@@ -21,6 +21,11 @@ module Ukdah
       end
     end
 
+    # The message attached as a message/rfc822 part.
+    def message
+      Message.parse(body) if %w[message/rfc822 message/global].include?(content_type)
+    end
+
     def media_type
       content_type.to_s.split("/", 2).first.to_s
     end
