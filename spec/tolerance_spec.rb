@@ -132,6 +132,32 @@ RSpec.describe "Real-world mail" do
     end
   end
 
+  describe "structure" do
+    it "reads the parts of a digest as messages" do
+      message = multipart("--b\n\nSubject: one\n\nfirst\n--b\nContent-Type: text/plain\n\nplain\n--b--", type: "multipart/digest; boundary=b")
+      expect(message.leaves.map(&:content_type)).to eq(%w[message/rfc822 text/plain])
+      expect(message.leaves.first.message.subject).to eq("one")
+    end
+
+    it "keeps the text of a multipart message without parts" do
+      ["multipart/mixed", "multipart/mixed; boundary=b"].each do |type|
+        expect(multipart("Hi there\n-- \nAda\n", type: type).text).to eq("Hi there\n-- \nAda\n")
+      end
+    end
+
+    it "finds the body without an empty line before it" do
+      expect(parse("Subject: a\n folded\nhello\nworld")).to have_attributes(subject: "a folded", text: "hello\nworld")
+      expect(parse("hello there\n\nworld").text).to eq("hello there\n\nworld")
+      expect(multipart("--b\nContent-Type: text/html\n<p>x</p>\n\n<p>y</p>\n--b--").html_part.body).to eq("<p>x</p>\n\n<p>y</p>")
+      expect(parse("Subject: a\njunk line\nTo: b@example.com\n\nx")).to have_attributes(subject: "a", text: "x")
+    end
+
+    it "reads the empty address of a bounce" do
+      expect(parse("From: MAILER-DAEMON <>\n\nx").from.first).to have_attributes(name: "MAILER-DAEMON", email: "")
+      expect(parse("From: <>\n\nx").from).to eq([])
+    end
+  end
+
   describe Ukdah::Thread_ do
     def message(id, references = nil)
       parse("#{"Message-ID: <#{id}>\n" if id}#{"References: #{references}\n" if references}\nx")

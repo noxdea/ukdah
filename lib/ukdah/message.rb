@@ -162,18 +162,35 @@ module Ukdah
 
       def entity(bytes)
         match = bytes.match(/(?:\A|\r?\n)\r?\n/)
-        return [Header.parse(bytes, @diagnostics), ""] unless match
+        head = match ? bytes.byteslice(0, match.begin(0)) : bytes
+        # Lines after the last field are body text that lacks the empty line before it.
+        if (stray = stray_body(head))
+          @diagnostics << "no empty line between header and body"
+          return [Header.parse(head.byteslice(0, stray), @diagnostics), bytes.byteslice(stray..)]
+        end
 
-        [Header.parse(bytes.byteslice(0, match.begin(0)), @diagnostics), bytes.byteslice(match.end(0)..-1).to_s]
+        [Header.parse(head, @diagnostics), match ? bytes.byteslice(match.end(0)..) : ""]
+      end
+
+      # The offset of the first line after the last field and its continuations.
+      def stray_body(head)
+        offset = 0
+        head.each_line.inject(nil) do |stray, line|
+          start = offset
+          offset += line.bytesize
+          next if line.match?(/\A#{FIELD_NAME}/o)
+
+          stray || (start unless line.match?(/\A[ \t]/))
+        end
       end
 
       def child_entity(bytes)
         bytes.match?(/\A(?:\r?\n|#{FIELD_NAME})/) ? entity(bytes) : [{}, bytes]
       end
 
-      def part_from(headers, body, depth)
+      def part_from(headers, body, depth, default_type = "text/plain")
         type, parameters = Header.content_type(first(headers, "content-type"), @diagnostics)
-        type = "text/plain" unless type.include?("/")
+        type = default_type if !type.include?("/") || first(headers, "content-type").strip.empty?
         disposition, disposition_parameters = Header.disposition(first(headers, "content-disposition"), @diagnostics)
         disposition = nil if disposition.nil? || disposition.empty?
         filename = disposition_parameters["filename"] || parameters["name"]
@@ -182,7 +199,10 @@ module Ukdah
         encoding = first(headers, "content-transfer-encoding")[/[\w-]+/].to_s.downcase
 
         if type.start_with?("multipart/")
-          children = multipart_children(body, parameters["boundary"], depth)
+          default_type = type == "multipart/digest" ? "message/rfc822" : "text/plain"
+          children = multipart_children(body, parameters["boundary"], depth, default_type)
+          type = "text/plain" if children.nil? && !body.strip.empty?
+          children ||= []
           return Part.new(content_type: type, parameters: parameters, disposition: disposition,
                           filename: filename, content_id: content_id, encoding: encoding,
                           body: children.empty? ? transfer_decode(body, encoding) : nil, parts: children)
@@ -193,7 +213,7 @@ module Ukdah
                  body: transfer_decode(body, encoding), parts: [])
       end
 
-      def multipart_children(body, boundary, depth)
+      def multipart_children(body, boundary, depth, default_type)
         if depth >= MAX_DEPTH
           @diagnostics << "multipart nested too deeply"
           return []
@@ -202,12 +222,12 @@ module Ukdah
         sections = split_sections(body, boundary) unless boundary.to_s.empty?
         unless sections
           @diagnostics << (boundary.to_s.empty? ? "multipart has no boundary" : "multipart boundary not found")
-          return [] unless (guess = guess_boundary(body))
+          return unless (guess = guess_boundary(body))
 
           @diagnostics << "multipart boundary guessed"
           sections = split_sections(body, guess)
         end
-        sections.reject { |section| section.strip.empty? }.map { |section| part_from(*child_entity(section), depth + 1) }
+        sections.reject { |section| section.strip.empty? }.map { |section| part_from(*child_entity(section), depth + 1, default_type) }
       end
 
       # Slices the body instead of splitting it into lines, so binary parts keep their bytes.

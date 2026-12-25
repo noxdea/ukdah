@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- Read the parts of a `multipart/digest` as messages when they have no content type of their own.
+- Show the text of a multipart message that has no parts. Its body was dropped.
+- Find the body when the empty line after the header, or the whole header, is missing.
+- Read the sender of a bounce, `MAILER-DAEMON <>`, as a name with an empty address. The name was used as the address.
+
 ## 0.1.1 — 2026-12-24
 
 - Add `Message#text`, the plain-text body with `format=flowed` lines joined.

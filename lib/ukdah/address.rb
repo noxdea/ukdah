@@ -29,7 +29,7 @@ module Ukdah
         value = remove_comments(token).strip
         return nil if value.empty?
 
-        if value =~ /\A(.*?)\s*<\s*([^<>]+?)\s*>\s*\z/m
+        if value =~ /\A(.*?)\s*<\s*([^<>]*?)\s*>\s*\z/m
           name = clean_name(Regexp.last_match(1))
           email = Regexp.last_match(2).strip
         else
@@ -37,7 +37,8 @@ module Ukdah
           name = token[/\(([^()]+)\)\s*\z/, 1]&.strip
           email = value.gsub(/[<>]/, "").strip
         end
-        return nil if email.empty?
+        # Bounces come from a name with an empty address.
+        return nil if email.empty? && name.to_s.empty?
 
         Address.new(name: name, email: email, group: group)
       end
