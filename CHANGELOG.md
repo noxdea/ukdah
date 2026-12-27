@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.1.2 — 2026-12-28
 
 - Read the parts of a `multipart/digest` as messages when they have no content type of their own.
 - Show the text of a multipart message that has no parts. Its body was dropped.
