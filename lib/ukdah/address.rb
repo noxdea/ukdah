@@ -34,7 +34,7 @@ module Ukdah
           email = Regexp.last_match(2).strip
         else
           # RFC 822 mailers wrote the name as a trailing comment.
-          name = token[/\(([^()]+)\)\s*\z/, 1]&.strip
+          name = token[/\(((?:[^()\\]|\\.)+)\)\s*\z/, 1]&.gsub(/\\(.)/, '\1')&.strip
           email = value.gsub(/[<>]/, "").strip
         end
         # Bounces come from a name with an empty address.
@@ -60,7 +60,7 @@ module Ukdah
           if escaped
             result << char if depth.zero?
             escaped = false
-          elsif char == "\\" && quoted
+          elsif char == "\\" && (quoted || depth.positive?)
             result << char if depth.zero?
             escaped = true
           elsif char == '"' && depth.zero?

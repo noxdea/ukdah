@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Read an IO object given to `Mbox.each` piece by piece instead of loading the whole mailbox. Going through 183 MB takes 44 MB of memory instead of 225 MB.
+- Read escaped parentheses in an address comment. `jane@x.test (a \) b)` gave the address `jane@x.test  b)`.
 
 ## 0.1.2 — 2026-12-28
 
