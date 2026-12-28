@@ -107,4 +107,40 @@ RSpec.describe Ukdah do
     expect(described_class::Mbox.each("Subject: x\n\ny").map(&:subject)).to eq(["x"])
     expect(described_class::Mbox.each("").to_a).to eq([])
   end
+
+  it "tells attachments from inline parts" do
+    source = "Content-Type: multipart/mixed; boundary=b\n\n" + [
+      "Content-Type: text/plain; name=named.txt", "Content-Disposition: attachment", "Content-Disposition: inline",
+      "Content-ID: <A@x>", "Content-ID: <b@x>\nContent-Disposition: inline", "Content-ID: <c@x>\nContent-Disposition: attachment"
+    ].each_with_index.map { |headers, index| "--b\n#{headers}\n\n#{index}\n" }.join + "--b--\n"
+    message = described_class::Message.parse(source)
+
+    expect(message.raw).to eq(source)
+    expect(message.diagnostics).to eq([])
+    expect(message.attachments.map(&:body)).to eq(%w[0 1 5])
+    expect(message.inline_parts.transform_values(&:body)).to eq("a@x" => "3", "<a@x>" => "3", "b@x" => "4", "<b@x>" => "4")
+  end
+
+  it "reports what it had to repair" do
+    diagnostics = ->(source) { described_class::Message.parse(source).diagnostics }
+
+    expect(diagnostics.call(" x\nA: b\n\n")).to include("header continuation without a header")
+    expect(diagnostics.call("A: b\nhello")).to eq(["no empty line between header and body"])
+    expect(diagnostics.call("Content-Type: multipart/mixed\n\nx")).to eq(["multipart has no boundary"])
+    expect(diagnostics.call("Content-Type: multipart/mixed; boundary=b\n\nx")).to eq(["multipart boundary not found"])
+  end
+
+  it "keeps empty lines at the end of quoted and flowed text" do
+    expect(described_class::Quote.segments("a\n\n")).to eq([[0, ["a", "", ""]]])
+    expect(described_class::Flowed.unwrap("a \nb\n\n")).to eq("a b\n\n")
+  end
+
+  it "moves a reply below a missing message to the parent that it names itself" do
+    messages = ["Message-ID: <b@x>\nReferences: <r@x>", "Message-ID: <c@x>\nReferences: <missing@x> <b@x>", "Message-ID: <r@x>"]
+               .map { |headers| described_class::Message.parse("#{headers}\n\n") }
+    roots = described_class::Thread_.build(messages)
+    outline = ->(node) { [node.id, node.placeholder?, node.children.map(&outline)] }
+
+    expect(roots.map(&outline)).to eq([["r@x", false, [["b@x", false, [["c@x", false, []]]]]]])
+  end
 end
