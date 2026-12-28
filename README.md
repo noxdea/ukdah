@@ -75,11 +75,12 @@ another `Ukdah::Message`, and returns nil for other parts.
 ## Mailboxes and threads
 
 ```ruby
-messages = Ukdah::Mbox.each(File.binread("archive.mbox")).to_a
+messages = File.open("archive.mbox", "rb") { |file| Ukdah::Mbox.each(file).to_a }
 threads = Ukdah::Thread_.build(messages)
 ```
 
-`Mbox.each` accepts bytes or an IO object and yields parsed messages.
+`Mbox.each` accepts bytes or an IO object and yields parsed messages. It reads an IO
+object piece by piece, so with a block it can go through a mailbox larger than the memory.
 `Thread_.build` groups messages using Message-ID, References, and In-Reply-To.
 
 ## Charset decoding

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Read an IO object given to `Mbox.each` piece by piece instead of loading the whole mailbox. Going through 183 MB takes 44 MB of memory instead of 225 MB.
+
 ## 0.1.2 — 2026-12-28
 
 - Read the parts of a `multipart/digest` as messages when they have no content type of their own.

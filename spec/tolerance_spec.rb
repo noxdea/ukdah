@@ -130,6 +130,18 @@ RSpec.describe "Real-world mail" do
       expect(messages.map(&:subject)).to eq(%w[a b])
       expect(messages.first.parts.first.body).to eq("x\n\n")
     end
+
+    it "reads a large mailbox piece by piece" do
+      counted = "Subject: c\nContent-Length: #{envelope.bytesize + 2}\n\n#{envelope}z\n\n"
+      data = Array.new(40) { |index| "#{envelope}Subject: #{index}\n\n#{"text\n" * 20_000}\n#{envelope}#{counted}" }.join
+      io = StringIO.new(data)
+      messages = described_class.each(io)
+
+      expect(messages.next.subject).to eq("0")
+      expect(io.pos).to be < data.bytesize / 2
+      expect(described_class.each(StringIO.new(data)).map(&:subject)).to eq((0...40).flat_map { |index| [index.to_s, "c"] })
+      expect(described_class.each(StringIO.new(data)).map { |message| message.parts.first.body }).to eq(described_class.each(data).map { |message| message.parts.first.body })
+    end
   end
 
   describe "structure" do
