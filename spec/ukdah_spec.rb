@@ -143,4 +143,105 @@ RSpec.describe Ukdah do
 
     expect(roots.map(&outline)).to eq([["r@x", false, [["b@x", false, [["c@x", false, []]]]]]])
   end
+
+  it "keeps the characters of a quoted name and reads an unpaired quote as text" do
+    expect(addresses('"CORP\\\\jane (IT)" <a@b.test>, "6\\" pipe, long" <c@d.test>'))
+      .to eq([["CORP\\jane (IT)", "a@b.test", nil], ['6" pipe, long', "c@d.test", nil]])
+    expect(addresses('"" <a@b.test>, 6" <c@d.test>')).to eq([["", "a@b.test", nil], ['6"', "c@d.test", nil]])
+    expect(addresses('" <a@b.test>').map(&:first)).to eq(['"'])
+    expect(addresses("<@a.test,@b.test:j@x.test>, k@x.test").map { |address| address[1] }).to eq(["@a.test,@b.test:j@x.test", "k@x.test"])
+  end
+
+  it "decodes an address name after finding the address" do
+    expect(addresses("=?UTF-8?Q?A=3Cb=3E?= <j@x.test>, k@x.test (=?UTF-8?B?5pel5pys?=)"))
+      .to eq([["A<b>", "j@x.test", nil], ["日本", "k@x.test", nil]])
+  end
+
+  it "reads unusual parameters" do
+    {
+      ";charset=x" => ["", { "charset" => "x" }],
+      'x/y; name="C:\\\\x"' => ["x/y", { "name" => "C:\\x" }],
+      'x/y; name=6"' => ["x/y", { "name" => '6"' }],
+      'x/y; name=""' => ["x/y", { "name" => "" }],
+      'x/y; name="' => ["x/y", { "name" => '"' }],
+      "x/y; t*0*=utf-8''a; t*1*=b'c'd" => ["x/y", { "t" => "ab'c'd" }],
+      "x/y; t*=iso-8859-1''%E9" => ["x/y", { "t" => "\u00e9" }]
+    }.each { |value, expected| expect(described_class::Header.content_type(value)).to eq(expected), value }
+  end
+
+  it "shortens a malformed header in the diagnostics" do
+    diagnostics = []
+    described_class::Header.parse("ab#{"c" * 100}", diagnostics)
+    expect(diagnostics).to eq(["malformed header ignored: ab#{"c" * 78}"])
+  end
+
+  it "decodes a missing part and calls a decoder that takes only bytes" do
+    message = described_class::Message.parse("Subject: a\n\nx")
+    expect(message.decoded(message.html_part)).to eq("")
+    expect(message.decoded(message.text_part, decoder: ->(bytes) { bytes * 2 })).to eq("xx")
+  end
+
+  it "reads parts with an odd or missing type" do
+    part = ->(headers) { described_class::Message.parse("#{headers}\n\nx").parts.first }
+    expect([part.call("Content-Type: text").content_type, part.call("Subject: a").disposition]).to eq(["text/plain", nil])
+    expect(part.call("Content-Type: application/a/b").subtype).to eq("a/b")
+    inner = part.call("Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: multipart/mixed\n\n\n--b--")
+    expect([inner.content_type, inner.leaf?]).to eq(["multipart/mixed", false])
+  end
+
+  it "reads 64 levels of parts" do
+    nested = ->(levels) { described_class::Message.parse("#{(1..levels).map { |i| "Content-Type: multipart/mixed; boundary=b#{i}\n\n--b#{i}\n" }.join}\nx") }
+    expect(nested.call(64).text).to eq("x")
+    expect(nested.call(64).diagnostics).not_to include("multipart nested too deeply")
+    expect(nested.call(65).diagnostics).to include("multipart nested too deeply")
+  end
+
+  describe "Mbox with a Content-Length" do
+    let(:envelope) { "From a@example.test Mon Jan  1 00:00:00 2024\n" }
+
+    def bodies(data)
+      described_class::Mbox.each(data).map { |message| message.parts.first.body }
+    end
+
+    it "takes the body as it is when the length is right" do
+      counted = ->(body, length = body.bytesize) { "#{envelope}Content-Length: #{length}\n\n#{body}" }
+      expect(bodies(counted.call(">From x\n") * 2)).to eq([">From x\n"] * 2)
+      expect(bodies(counted.call("x\r\n\r\n", 1) + envelope + "\ny")).to eq(%w[x y])
+      expect(bodies(counted.call("ab\n\n", 1) + envelope + "\ny")).to eq(["ab\n\n", "y"])
+      expect(bodies(counted.call("x\n", 9999))).to eq(["x\n"])
+    end
+
+    it "finds the end of a message that is longer than what was read" do
+      body = "#{envelope}#{"text\n" * 300_000}"
+      data = "#{envelope}Content-Length: #{body.bytesize}\n\n#{body}\n#{envelope}\ny"
+      expect(bodies(StringIO.new(data))).to eq([body, "y"])
+    end
+  end
+
+  it "finds envelopes at the edges of what was read" do
+    envelope = "From a@example.test Mon Jan  1 00:00:00 2024\n"
+    subjects = ->(data) { described_class::Mbox.each(data).map(&:subject) }
+    [6, 35].each do |cut|
+      first = "#{envelope}Subject: a\n\n"
+      data = "#{first}#{"x" * ((1 << 20) - first.bytesize - cut - 1)}\n#{envelope}Subject: b\n\ny"
+      expect(subjects.call(StringIO.new(data))).to eq(%w[a b])
+    end
+    expect(subjects.call("#{envelope}Subject: a\n#{envelope}Subject: b\n\n#{envelope.chomp}")).to eq(["a", "b", nil])
+    message = described_class::Mbox.each("#{envelope}Subject: a\n\nx").first
+    expect([message.raw, message.diagnostics]).to eq(["Subject: a\n\nx", []])
+  end
+
+  it "moves a message with replies to the parent that it names" do
+    message = lambda do |id, references = ""|
+      described_class::Message.parse("#{"Message-ID: <#{id}>\n" if id}References: #{references}\n\n")
+    end
+    outline = ->(node) { [node.id, *node.children.map(&outline)] }
+    build = ->(*messages) { described_class::Thread_.build(messages).map(&outline) }
+
+    expect(build.call(message.call("d", "<o> <p> <q> <c>"), message.call("e", "<r>"), message.call("c", "<r>"), message.call("r")))
+      .to eq([["r", ["e"], ["c", ["d"]]]])
+    expect(build.call(message.call("d", "<r> <c>"), message.call("e", "<r>"), message.call("c", "<r>"), message.call("r")))
+      .to eq([["r", ["c", ["d"]], ["e"]]])
+    expect(build.call(message.call(nil), message.call(nil), message.call("a"), message.call("a")).length).to eq(3)
+  end
 end
